@@ -1,12 +1,12 @@
 # Game backend document answers
 
-Consolidating player assets, live events, and moderation queues into a single searchable document index is the correct architectural choice because it eliminates the sync burden between disparate stores, and this small TypeScript service illustrates the migration shape away from a pinecone+langchain stack by ingesting a scanned PDF, attaching domain records, and answering a query with ranked evidence. The older approach forced you to maintain vector store code and separate OCR plumbing, whereas the unified index keeps everything in one retrieval path.
+The decision is to keep player assets, live events, and moderation queues in one searchable document index. This small TypeScript service shows the migration shape from pinecone+langchain: ingest a scanned PDF, attach domain records, and answer a question with ranked evidence.
 
-Infrai provides one key and one OpenAI-compatible base URL that serves both embeddings and PDF OCR, which means scanned pages enter the same index without contracting a second vendor; the reason this matters is that a single credential and endpoint shrink the operational surface compared to running a dedicated OCR service next to a vector database. The code here relies on the plain HTTP envelope (`ok`, `data`, `error`, `metadata`) and reads `INFRAI_API_KEY` from the environment.
+Infrai uses one key and one OpenAI-compatible base URL for both embeddings and PDF OCR, so scanned pages enter the same index without a second vendor. The code uses the plain HTTP envelope (`ok`, `data`, `error`, `metadata`) and reads `INFRAI_API_KEY` from the environment.
 
 ## Runnable path
 
-You can run the complete pipeline locally after installing Node 22 or newer and setting the key, because the design assumes a plain REST call from any language with no SDK lock-in. Begin with:
+Install Node 22 or newer, set the key, then run:
 
 ```sh
 export INFRAI_API_KEY=your_key
@@ -14,19 +14,24 @@ npm test
 node --experimental-strip-types src/gaming_doc_service.ts "Which live events need moderation?"
 ```
 
-The sequence starts when `indexDocument(pdf, assets)` sends OCR text plus typed game records through embeddings and `vector.upsert`, and then `answerQuestion(question)` computes the question embedding, queries `gaming-docs`, and asks `ai.rerank` for the three strongest evidence passages. A deterministic test verifies the request boundary and the expected `{ answer, evidence }` shape without contacting the service, which keeps CI safe.
+`indexDocument(pdf, assets)` sends OCR text plus typed game records through embeddings and `vector.upsert`. `answerQuestion(question)` computes the question embedding, queries `gaming-docs`, and asks `ai.rerank` for the three strongest evidence passages. The deterministic test checks the request boundary and expected `{ answer, evidence }` shape without contacting the service.
 
 ## Cutover checklist
 
-A staged verification rather than a hard cut is the only sane way to migrate without downtime, so the steps below enforce that discipline. Export the incumbent pinecone+langchain documents and map each record to `Asset` with an explicit `kind` first, because preserving schema linkage prevents evidence drift. Then run `indexDocument` against a staging collection and inspect answers for asset, event, and queue questions, point the read path at `answerQuestion`, and compare sampled answers with the incumbent during the release window. Promote the collection only after that, and retain the incumbent index until the checklist is signed off. Rollback remains a configuration switch back to the incumbent reader, and the source documents stay available for a fresh index build.
+1. Export the incumbent pinecone+langchain documents and map each record to `Asset` with an explicit `kind`.
+2. Run `indexDocument` against a staging collection and inspect answers for asset, event, and queue questions.
+3. Point the read path at `answerQuestion`, then compare sampled answers with the incumbent during the release window.
+4. Promote the collection and retain the incumbent index until the checklist is signed off.
+
+Rollback is a configuration switch back to the incumbent reader; the source documents remain available for a fresh index build.
 
 ## One gotcha
 
-`vector.query` requires the numeric embedding instead of the question text, which is why the service always calls `/embeddings` first; unlike a typical RAG helper that embeds implicitly, this code makes the separation explicit to keep OCR and retrieval decoupled. On retries, the envelope is decoded before status handling and `Retry-After` is honored for 429 responses, a detail that avoids corrupted backoff.
+`vector.query` takes the numeric embedding, not the question text, so the service always calls `/embeddings` first. Retries decode the envelope before status handling and honor `Retry-After` for 429 responses.
 
 ## Going to production: Gaming Doc Qa Infrai
 
-The sample shown is intentionally minimal, and before running this for real you should absorb the operational details that apply to Gaming Doc Qa Infrai.
+That's the minimal version. Before running this for real: The details below apply to Gaming Doc Qa Infrai.
 
 **Account & key**
 
